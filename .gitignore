@@ -1,0 +1,17 @@
+.DS_Store
+/.build
+/build
+/dist
+/Packages
+.swiftpm/
+*.xcodeproj/xcuserdata
+DerivedData/
+*.dmg
+*.zip
+
+# Secrets — never commit credentials
+.env
+*.env
+**/client_secret*.json
+**/oauth-client*.json
+Config/Local*.plist

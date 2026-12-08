@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Sort</string>
+	<key>CFBundleExecutable</key>
+	<string>Sort</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>__BUNDLE_ID__</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Sort</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__BUILD__</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Open source under the MIT License.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Sort organizes files you drop from your Desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Sort organizes files you drop from Documents, or into a folder there.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Sort organizes files you drop from Downloads.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Sort organizes files you drop from external drives.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Sort organizes files you drop from network drives.</string>
+	<key>SortRepositoryURL</key>
+	<string>__REPO_URL__</string>
+</dict>
+</plist>
