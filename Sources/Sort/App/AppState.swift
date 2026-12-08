@@ -190,13 +190,22 @@ final class AppState {
             show(.missingAPIKey, display: display)
             return
         }
+        // Build the provider here, on the main actor; the pipeline runs off it.
+        let provider: AIProvider?
+        do {
+            provider = profile.mode.usesAI ? try makeProvider(for: profile) : nil
+        } catch let e as SortError {
+            show(e, display: display)
+            return
+        } catch {
+            show(.other(error.localizedDescription), display: display)
+            return
+        }
         collapseTask?.cancel()
         let shownDisplay = display ?? windows.notchController?.preferredDisplay
         notch.set(.processing(JobProgress(stage: .discovering, done: 0, total: 0)), on: shownDisplay)
         jobStartedAt = Date()
-        let coordinator = JobCoordinator(env: env) { [weak self] profile in
-            try MainActor.assumeIsolated { try self?.makeProvider(for: profile) }
-        }
+        let coordinator = JobCoordinator(env: env) { _ in provider }
         jobTask = Task { [weak self] in
             do {
                 let job = try await coordinator.prepare(urls: urls, target: target, profile: profile, chosenFolder: chosenFolder) { p in
