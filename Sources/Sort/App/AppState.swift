@@ -144,13 +144,23 @@ final class AppState {
     func handleDrop(urls: [URL], target: DropTarget, display: CGDirectDisplayID?) -> Bool {
         guard notch.state.acceptsDrop, jobTask == nil, currentJob == nil else { return false }
         let profile = activeProfile
-        if target == .chooseFolder || (target == .smartSort && profile.destination.kind == .askEachTime) {
+        // A default folder that was never chosen, or has since moved, is asked for once and remembered.
+        let defaultFolderMissing = target == .smartSort && profile.destination.kind == .localFolder
+            && (try? DestinationResolution.from(profile: profile, chosenFolder: nil)) == nil
+        if target == .chooseFolder || defaultFolderMissing || (target == .smartSort && profile.destination.kind == .askEachTime) {
             notch.set(.idle)
+            let count = urls.count == 1 ? "this item" : "these \(urls.count) items"
+            let message = defaultFolderMissing
+                ? "Choose where Smart Sort should put files. Sort will remember this folder."
+                : "Choose where to organize \(count)."
             // Let the drag session finish before showing a modal panel.
             DispatchQueue.main.async { [weak self] in
-                guard let self, let folder = self.chooseFolder(prompt: "Organize Here",
-                                                               message: "Choose where to organize \(urls.count == 1 ? "this item" : "these \(urls.count) items").")
-                else { return }
+                guard let self, let folder = self.chooseFolder(prompt: "Organize Here", message: message) else { return }
+                if defaultFolderMissing, var p = self.profiles.first(where: { $0.id == profile.id }) {
+                    p.destination.rootBookmark = Bookmarks.makeOrPlain(for: folder)
+                    p.destination.rootDisplayPath = folder.path
+                    self.save(p)
+                }
                 self.startJob(urls: urls, target: target, chosenFolder: folder, display: display)
             }
             return true

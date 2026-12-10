@@ -55,6 +55,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    /// Files dropped on Sort's icon, or opened with it, are sorted like a Smart Sort drop.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let files = urls.filter(\.isFileURL)
+        guard let app, !files.isEmpty else { return }
+        if !app.handleDrop(urls: files, target: .smartSort, display: nil) {
+            app.show(.other("Sort is busy with another drop. Try again when it's done."), display: nil)
+        }
+    }
+
     // MARK: - Settings-driven pieces
 
     private func observeSettings() {
