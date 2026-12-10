@@ -182,7 +182,7 @@ private struct ReviewContent: View {
                     .font(.callout)
                 }
                 if rows.count > 3 {
-                    Text("and \(rows.count - 3) more folders").font(.caption).foregroundStyle(Tokens.onNotchTertiary)
+                    Text(rows.count - 3 == 1 ? "and 1 more folder" : "and \(rows.count - 3) more folders").font(.caption).foregroundStyle(Tokens.onNotchTertiary)
                 }
             }
             Spacer(minLength: 0)
@@ -190,9 +190,10 @@ private struct ReviewContent: View {
                 Button("Cancel") { app.discardJob() }.buttonStyle(NotchButtonStyle(prominent: false))
                 Spacer()
                 Button("Review") { app.openReview() }.buttonStyle(NotchButtonStyle(prominent: false))
+                // No Return shortcut: the notch panel can hold key focus while another app is in
+                // front, and a stray Return must never move files.
                 Button("Organize") { app.organizeCurrentJob() }
                     .buttonStyle(NotchButtonStyle(prominent: true))
-                    .keyboardShortcut(.defaultAction)
             }
         }
         .foregroundStyle(Tokens.onNotchPrimary)

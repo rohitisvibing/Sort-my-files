@@ -52,9 +52,9 @@ public final class SortEnvironment: Sendable {
         self.keychain = keychain
     }
 
-    public static func live() throws -> SortEnvironment {
+    public static func live(keychain: Keychain = Keychain()) throws -> SortEnvironment {
         let url = try AppPaths.supportDirectory().appendingPathComponent("sort.sqlite")
-        return SortEnvironment(db: try Database(url: url))
+        return SortEnvironment(db: try Database(url: url), keychain: keychain)
     }
 }
 

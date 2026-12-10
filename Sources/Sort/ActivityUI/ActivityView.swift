@@ -27,7 +27,7 @@ struct ActivityView: View {
                     ForEach(batches) { batch in
                         Section {
                             ForEach(batch.fileOperations) { op in
-                                OperationRow(op: op)
+                                OperationRow(op: op, root: batch.destination)
                                     .tag(op.id)
                                     .contextMenu {
                                         Button("Show in Finder") { reveal(op) }
@@ -159,6 +159,8 @@ private struct BatchHeader: View {
 
 private struct OperationRow: View {
     let op: LedgerOperation
+    /// The batch's destination; folders inside it are shown relative to it.
+    var root: String?
 
     var body: some View {
         HStack(spacing: 8) {
@@ -183,7 +185,11 @@ private struct OperationRow: View {
     private var detail: String {
         if let error = op.error, op.state != .done { return error }
         if op.state == .undone { return "Back in \(abbreviate(op.source?.deletingLastPathComponent().path ?? ""))" }
-        return abbreviate(op.destination.deletingLastPathComponent().path)
+        let folder = op.destination.deletingLastPathComponent().path
+        if let root, !root.isEmpty, folder.hasPrefix(root + "/") {
+            return "In " + folder.dropFirst(root.count + 1).split(separator: "/").joined(separator: " › ")
+        }
+        return abbreviate(folder)
     }
 
     private var symbol: String {

@@ -15,7 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.setActivationPolicy(.accessory)
         let env: SortEnvironment
         do {
-            env = try SortEnvironment.live()
+            // Screenshot mode keeps its own Keychain item so it never touches the real API key.
+            env = try SortEnvironment.live(keychain: DemoMode.isEnabled ? Keychain(service: "app.sort.Sort.demo") : Keychain())
         } catch {
             let alert = NSAlert()
             alert.messageText = "Sort couldn't open its data"
@@ -40,12 +41,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Bundle.main.bundleIdentifier != nil {
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
         }
-        if !app.settings.onboardingCompleted {
+        if !app.settings.onboardingCompleted && !DemoMode.isEnabled {
             windows.show(.onboarding)
-        } else if app.hasAPIKey {
+        } else if app.hasAPIKey && !DemoMode.isEnabled {
             Task { await app.retestConnection() }
         }
         observeSettings()
+        DemoMode.install(app: app)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
