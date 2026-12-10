@@ -53,15 +53,10 @@ import Testing
         CGImageDestinationFinalize(dest)
     }
 
-    /// A provider that files everything by extension, like a model would.
-    static let provider = FakeProvider { request in
-        request.cards.map { c in
-            let ext = (c.fileName as NSString).pathExtension.lowercased()
-            return ClassificationProposal(fileID: c.itemID, originalName: c.fileName, suggestedName: nil, description: "",
-                                          category: ext.isEmpty ? "Other" : ext.uppercased(),
-                                          destinationPath: ext.isEmpty ? "Other" : "Docs/\(ext.uppercased())",
-                                          confidence: 0.95, reasoningSummary: "by type", requiresReview: false)
-        }
+    /// A decision model that files documents under Work and everything else under Media.
+    static let provider = FakeProvider.choosing { card in
+        ["txt", "md", "pdf", "docx", "rtf", "csv"].contains((card.fileName as NSString).pathExtension.lowercased())
+            ? "Work/Documents" : "Media"
     }
 
     func runPipeline(mode: ClassificationMode, transfer: TransferMode? = nil, provider: AIProvider?) async throws {

@@ -4,11 +4,12 @@ import Testing
 
 /// Serialized: MockURLProtocol uses shared static state.
 @Suite(.serialized) struct GeminiTests {
-    func response(_ files: String, finish: String = "STOP") -> Data {
-        let text = files.replacingOccurrences(of: "\"", with: "\\\"")
+    func decision(choice: String, probabilities: [String: Double], confidence: Double, tokens: Int = 640) -> Data {
+        let probs = probabilities.map { "\"\($0.key)\": \($0.value)" }.joined(separator: ",")
         return Data("""
-        {"candidates":[{"content":{"parts":[{"text":"\(text)"}],"role":"model"},"finishReason":"\(finish)"}],
-         "usageMetadata":{"promptTokenCount":1200,"candidatesTokenCount":300,"totalTokenCount":1500}}
+        {"answers":{"folder":{"type":"choice","choice":"\(choice)","probabilities":{\(probs)},"confidence":\(confidence)}},
+         "usage":{"total_input_tokens":\(tokens),"input_tokens_by_modality":[{"modality":"text","tokens":\(tokens)}],
+                  "total_output_tokens":0,"total_tokens":\(tokens)}}
         """.utf8)
     }
 
@@ -21,43 +22,80 @@ import Testing
                  size: 10, created: nil, modified: nil, textExcerpt: "Invoice")
     }
 
-    @Test func classifiesWithStructuredOutput() async throws {
+    let options = [DecisionOption(id: "o1", path: "Finance/Invoices", description: "Bills asking for payment."),
+                   DecisionOption(id: "o2", path: "Travel", description: "Tickets and bookings.")]
+
+    func request(_ card: FileCard) -> FileDecisionRequest {
+        FileDecisionRequest(instructions: "Which folder?", options: options, card: card)
+    }
+
+    @Test func asksAChoiceQuestionAndReadsTheAnswer() async throws {
         MockURLProtocol.requests = []
-        MockURLProtocol.handler = { _ in
-            (200, [:], self.response(#"{"files":[{"file_id":"f_1","category":"Finance","destination_path":"Finance/Bills","confidence":0.96,"reasoning_summary":"bill","requires_review":false,"description":"Internet bill"}]}"#))
-        }
+        MockURLProtocol.handler = { _ in (200, [:], self.decision(choice: "o1", probabilities: ["o1": 0.9, "o2": 0.07, "none": 0.03], confidence: 0.88)) }
         let env = try makeEnv()
-        let provider = GeminiProvider(client: client(), modelID: "gemini-test", meter: env.usage, limits: UsageLimits())
-        let r = try await provider.classify(AIClassificationRequest(systemInstruction: "sys", context: "", cards: [card("f_1")],
-                                                                    responseSchema: PromptBuilder.responseSchema(allowRename: false)))
-        #expect(r.proposals.first?.destinationPath == "Finance/Bills")
-        #expect(r.inputTokens == 1200)
+        let provider = GeminiDecisionProvider(client: client(), meter: env.usage, limits: UsageLimits())
+        let d = try await provider.decide(request(card("f_1")))
+        #expect(d.optionID == "o1")
+        #expect(d.confidence == 0.88)
+        #expect(d.probabilities["o2"] == 0.07)
+        #expect(d.inputTokens == 640)
+
         let req = try #require(MockURLProtocol.requests.first)
+        #expect(req.url?.path == "/v1beta/decisions")
         #expect(req.value(forHTTPHeaderField: "x-goog-api-key") == "test-key")
         #expect(req.url?.absoluteString.contains("key=") == false)
         let body = try JSONDecoder().decode(JSONValue.self, from: req.httpBody ?? Data())
-        #expect(body["generationConfig"]?["responseMimeType"] == "application/json")
-        #expect(body["generationConfig"]?["responseJsonSchema"] != nil)
-        #expect(body["generationConfig"]?["temperature"] == nil)
-        #expect(env.usage.today().requests == 1)
+        #expect(body["model"] == "gemini-decision-1")
+        let question = try #require(body["questions"]?["folder"])
+        #expect(question["type"] == "choice")
+        #expect(question["criteria"]?["o1"] == "Bills asking for payment.")
+        #expect(question["criteria"]?[DecisionOptions.noneID] != nil)
+        let first = try #require(body["input"]?.arrayValue?.first)
+        #expect(first["type"] == "text")
+        #expect(first["text"]?.stringValue?.contains("<file id=\"f_1\">") == true)
+
+        let usage = env.usage.today()
+        #expect(usage.requests == 1 && usage.inputTokens == 640 && usage.outputTokens == 0)
     }
 
-    @Test func malformedJSONIsAnError() async throws {
-        MockURLProtocol.handler = { _ in (200, [:], self.response("not json at all")) }
-        let provider = GeminiProvider(client: client(), modelID: "m", meter: nil, limits: UsageLimits())
-        await #expect(throws: SortError.invalidModelResponse("not JSON")) {
-            _ = try await provider.classify(AIClassificationRequest(systemInstruction: "", context: "", cards: [card("f_1")], responseSchema: [:]))
-        }
+    @Test func imagesAreSentAsLowResolutionBlocks() async throws {
+        MockURLProtocol.requests = []
+        MockURLProtocol.handler = { _ in (200, [:], self.decision(choice: "o2", probabilities: ["o2": 1], confidence: 0.9)) }
+        var c = card("f_2")
+        c.attachments = [.inline(mimeType: "image/jpeg", data: Data([0xFF, 0xD8, 0xFF]))]
+        _ = try await GeminiDecisionProvider(client: client(), meter: nil, limits: UsageLimits()).decide(request(c))
+        let body = try JSONDecoder().decode(JSONValue.self, from: MockURLProtocol.requests.first?.httpBody ?? Data())
+        let image = try #require(body["input"]?.arrayValue?.last)
+        #expect(image["type"] == "image")
+        #expect(image["mime_type"] == "image/jpeg")
+        #expect(image["resolution"] == "low")
+        #expect(image["data"] == .string(Data([0xFF, 0xD8, 0xFF]).base64EncodedString()))
     }
 
-    @Test func schemaViolationsAreDroppedAndClamped() throws {
-        let decoded = try GeminiProvider.decodeProposals(#"""
-        ```json
-        {"files":[{"file_id":"a","category":"X","destination_path":"X","confidence":7},{"category":"missing id"}]}
-        ```
-        """#)
-        #expect(decoded.count == 1)
-        #expect(decoded[0].confidence == 1)
+    @Test func wholeFilesAreSentInlineWhenSmall() async throws {
+        let t = try TempDir()
+        let audio = try t.file("memo.m4a", "fake audio bytes")
+        MockURLProtocol.requests = []
+        MockURLProtocol.handler = { _ in (200, [:], self.decision(choice: "none", probabilities: ["none": 0.8, "o1": 0.2], confidence: 0.8)) }
+        var c = card("f_3")
+        c.attachments = [.uploadFile(url: audio, mimeType: "audio/x-m4a")]
+        let d = try await GeminiDecisionProvider(client: client(), meter: nil, limits: UsageLimits()).decide(request(c))
+        #expect(d.optionID == DecisionOptions.noneID)
+        #expect(MockURLProtocol.requests.count == 1) // no Files API upload
+        let body = try JSONDecoder().decode(JSONValue.self, from: MockURLProtocol.requests.first?.httpBody ?? Data())
+        let block = try #require(body["input"]?.arrayValue?.last)
+        #expect(block["type"] == "audio")
+        #expect(block["mime_type"] == "audio/m4a")
+    }
+
+    @Test func answersOutsideTheOptionsAreIgnored() throws {
+        let json = try JSONDecoder().decode(JSONValue.self, from: decision(choice: "o99", probabilities: ["o99": 0.9, "o1": 0.1], confidence: 7))
+        let d = try GeminiDecisionProvider.parse(json, validIDs: ["o1", "none"], inputTokens: 0)
+        #expect(d.optionID == nil)
+        #expect(d.probabilities["o99"] == nil)
+        #expect(d.confidence == 1) // clamped
+        let empty = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"answers":{}}"#.utf8))
+        #expect(throws: SortError.self) { try GeminiDecisionProvider.parse(empty, validIDs: [], inputTokens: 0) }
     }
 
     @Test func retriesRateLimitsThenSucceeds() async throws {
@@ -67,11 +105,23 @@ import Testing
             if attempts.value < 3 {
                 return (429, ["Retry-After": "0"], Data(#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Too many requests"}}"#.utf8))
             }
-            return (200, [:], self.response(#"{"files":[]}"#))
+            return (200, [:], self.decision(choice: "o1", probabilities: ["o1": 1], confidence: 1))
         }
-        let provider = GeminiProvider(client: client(), modelID: "m", meter: nil, limits: UsageLimits())
-        _ = try await provider.classify(AIClassificationRequest(systemInstruction: "", context: "", cards: [], responseSchema: [:]))
+        let provider = GeminiDecisionProvider(client: client(), meter: nil, limits: UsageLimits())
+        _ = try await provider.decide(request(card("f_4")))
         #expect(attempts.value == 3)
+    }
+
+    @Test func connectionTestAsksAYesNoQuestion() async throws {
+        MockURLProtocol.requests = []
+        MockURLProtocol.handler = { _ in
+            (200, [:], Data(#"{"answers":{"ok":{"type":"noul","noul":0.99,"confidence":0.99}},"usage":{"total_input_tokens":20}}"#.utf8))
+        }
+        try await GeminiConnection.test(apiKey: "k", session: MockURLProtocol.session())
+        let body = try JSONDecoder().decode(JSONValue.self, from: MockURLProtocol.requests.first?.httpBody ?? Data())
+        #expect(body["questions"]?["ok"]?["type"] == "noul")
+        MockURLProtocol.handler = { _ in (401, [:], Data(#"{"error":{"code":"authentication","message":"bad key"}}"#.utf8)) }
+        await #expect(throws: SortError.invalidAPIKey) { try await GeminiConnection.test(apiKey: "k", session: MockURLProtocol.session()) }
     }
 
     @Test func mapsErrors() {
@@ -82,39 +132,21 @@ import Testing
         if case .modelUnavailable = GeminiClient.mapError(status: 404, data: Data()) {} else { Issue.record("404 mapping") }
     }
 
-    @Test func blockedResponses() throws {
-        let blocked = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"promptFeedback":{"blockReason":"SAFETY"}}"#.utf8))
-        #expect(throws: SortError.self) { try GeminiClient.responseText(blocked) }
-        let thought = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"text":"{}"}]},"finishReason":"STOP"}]}"#.utf8))
-        #expect(try GeminiClient.responseText(thought) == "{}")
-    }
-
     @Test func usageLimitsStopCalls() async throws {
         let env = try makeEnv()
         env.usage.record(model: "m", inputTokens: 10, outputTokens: 10)
-        let provider = GeminiProvider(client: client(), modelID: "m", meter: env.usage, limits: UsageLimits(dailyRequests: 1))
+        let provider = GeminiDecisionProvider(client: client(), meter: env.usage, limits: UsageLimits(dailyRequests: 1))
         await #expect(throws: SortError.usageLimitReached) {
-            _ = try await provider.classify(AIClassificationRequest(systemInstruction: "", context: "", cards: [], responseSchema: [:]))
+            _ = try await provider.decide(request(card("f_5")))
         }
-    }
-
-    @Test func modelRegistryPicksCheapestStable() {
-        let names = ["gemini-4-carbon", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
-                     "gemini-3-flash-preview", "text-embedding-004", "gemini-4-live", "gemini-2.5-flash-preview-tts",
-                     "imagen-4.0-generate-001"]
-        let models = names.map { GeminiModel(name: "models/\($0)") }
-        #expect(ModelRegistry.automaticChoice(models)?.modelID == "gemini-3.5-flash-lite")
-        let suitable = ModelRegistry.suitableModels(models).map(\.modelID)
-        #expect(!suitable.contains("text-embedding-004"))
-        #expect(!suitable.contains("gemini-4-live"))
-        #expect(!suitable.contains("gemini-2.5-flash-preview-tts"))
-        #expect(suitable.contains("gemini-4-carbon"))
     }
 
     @Test func priceTableEstimates() throws {
         let table = try #require(PriceTable.bundled())
-        let cost = try #require(table.estimate(model: "gemini-3.5-flash-lite-001", inputTokens: 1_000_000, outputTokens: 0))
-        #expect(abs(cost - 0.30) < 0.0001)
+        let cost = try #require(table.estimate(model: "gemini-decision-1", inputTokens: 1_000_000, outputTokens: 0))
+        #expect(abs(cost - 0.10) < 0.0001)
+        let older = try #require(table.estimate(model: "gemini-3.5-flash-lite-001", inputTokens: 1_000_000, outputTokens: 0))
+        #expect(abs(older - 0.30) < 0.0001) // past usage still priced
         #expect(table.estimate(model: "unknown-model", inputTokens: 1, outputTokens: 1) == nil)
     }
 }

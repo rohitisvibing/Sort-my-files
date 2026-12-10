@@ -11,7 +11,7 @@ public final class ProfileStore: Sendable {
     public func all() throws -> [ClassificationProfile] {
         try db.query("SELECT json FROM profile ORDER BY is_default DESC, name").compactMap { row in
             guard let data = row["json"]?.data else { return nil }
-            return try? JSONDecoder().decode(ClassificationProfile.self, from: data)
+            return (try? JSONDecoder().decode(ClassificationProfile.self, from: data))?.normalized()
         }
     }
 
@@ -19,7 +19,7 @@ public final class ProfileStore: Sendable {
         if let row = try db.query("SELECT json FROM profile WHERE is_default = 1 LIMIT 1").first,
            let data = row["json"]?.data,
            let p = try? JSONDecoder().decode(ClassificationProfile.self, from: data) {
-            return p
+            return p.normalized()
         }
         if let first = try all().first {
             try setDefault(first.id)
@@ -33,7 +33,7 @@ public final class ProfileStore: Sendable {
     public func profile(id: UUID) throws -> ClassificationProfile? {
         guard let data = try db.query("SELECT json FROM profile WHERE id = ?", [id.uuidString]).first?["json"]?.data
         else { return nil }
-        return try JSONDecoder().decode(ClassificationProfile.self, from: data)
+        return try JSONDecoder().decode(ClassificationProfile.self, from: data).normalized()
     }
 
     public func save(_ profile: ClassificationProfile, makeDefault: Bool = false) throws {

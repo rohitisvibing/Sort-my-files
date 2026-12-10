@@ -46,7 +46,7 @@ struct ClassificationPane: View {
                 } header: {
                     Text("Folder levels")
                 } footer: {
-                    Text("Drag to reorder. Dates and file types are filled in by Sort; Gemini fills in the rest.")
+                    Text("Drag to reorder. Sort fills in dates and file types itself; Gemini picks the category and subcategory from your list.")
                 }
             }
 
@@ -56,42 +56,28 @@ struct ClassificationPane: View {
                         .font(.body)
                         .frame(minHeight: 90)
                         .scrollContentBackground(.hidden)
-                        .accessibilityLabel("Instructions for Gemini")
+                        .accessibilityLabel("Extra instructions for Gemini")
                 } header: {
-                    Text(p.mode == .custom ? "Your system" : "Extra instructions")
+                    Text("Extra instructions")
                 } footer: {
-                    Text("For example: “Group invoices by financial year. Keep project screenshots inside their project folder. Never rename source code.”")
-                }
-            }
-
-            if [.category, .combined, .custom, .automatic, .project].contains(p.mode) {
-                Section {
-                    CategoryTreeEditor(nodes: profile.categories)
-                    Toggle("Only use these categories", isOn: profile.restrictToCategories)
-                    TextField("When nothing fits, use", text: profile.fallbackCategory)
-                } header: {
-                    Text("Categories")
-                } footer: {
-                    Text("Describe a category so Gemini knows what belongs there. Removing a category here never touches folders or files.")
+                    Text("Sent with every file. For example: “Bank statements go in Finance › Taxes. Anything from Acme Corp is Work › Documents.”")
                 }
             }
 
             if p.mode.usesAI {
-                Section("File names") {
-                    Picker("Rename files", selection: profile.renameStyle) {
-                        ForEach(RenameStyle.allCases) { Text($0.title).tag($0) }
-                    }
-                    if p.renameStyle == .custom {
-                        TextField("Pattern", text: profile.customNamePattern, prompt: Text("{date} {description}"))
-                    }
-                    if p.renameStyle != .original {
-                        Text("Extensions are always kept. Files inside code projects and app bundles are never renamed.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-
                 Section {
-                    LabeledContent("Ask me when Gemini is less than") {
+                    CategoryTreeEditor(nodes: profile.categories)
+                    TextField("When nothing fits, use", text: profile.fallbackCategory)
+                } header: {
+                    Text("Categories")
+                } footer: {
+                    Text("Describe each folder: Gemini decides from these descriptions, and files only ever go to folders in this list. Removing a category here never touches folders or files.")
+                }
+            }
+
+            if p.mode.usesAI {
+                Section {
+                    LabeledContent("Ask me when Sort is less than") {
                         HStack {
                             Slider(value: profile.confidenceThreshold, in: 0.5...0.95, step: 0.05)
                                 .frame(width: 160)
@@ -99,7 +85,7 @@ struct ClassificationPane: View {
                         }
                     }
                 } footer: {
-                    Text("Gemini's confidence is its own estimate, not a guarantee.")
+                    Text("Confidence comes from the Decisions API's probabilities. It's an estimate, not a guarantee.")
                 }
             }
 
@@ -154,7 +140,7 @@ struct HierarchyEditor: View {
         }
         .frame(minHeight: CGFloat(max(levels.count, 1)) * 28 + 12)
         Menu("Add Level") {
-            ForEach(HierarchyLevel.allCases.filter { !levels.contains($0) }) { level in
+            ForEach(HierarchyLevel.selectable.filter { !levels.contains($0) }) { level in
                 Button(level.title) { levels.append(level) }
             }
         }

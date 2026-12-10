@@ -3,10 +3,6 @@ import Foundation
 /// App-wide, non-secret preferences. Secrets live in the Keychain only.
 public struct AppSettings: Codable, Sendable, Hashable {
     public var onboardingCompleted = false
-    /// nil = automatic (cheapest current model).
-    public var selectedModel: String?
-    public var resolvedAutomaticModel: String?
-    public var knownModels: [String] = []
     public var apiKeyValidatedAt: Date?
     public var usageLimits = UsageLimits()
     public var notchEnabled = true
@@ -17,8 +13,6 @@ public struct AppSettings: Codable, Sendable, Hashable {
     public var driveOAuthClientID: String?
 
     public init() {}
-
-    public var effectiveModel: String? { selectedModel ?? resolvedAutomaticModel }
 
     static let key = "app.sort.settings.v1"
 
@@ -39,9 +33,6 @@ extension AppSettings {
         self.init()
         let c = try decoder.container(keyedBy: CodingKeys.self)
         onboardingCompleted = (try? c.decode(Bool.self, forKey: .onboardingCompleted)) ?? onboardingCompleted
-        selectedModel = try? c.decodeIfPresent(String.self, forKey: .selectedModel)
-        resolvedAutomaticModel = try? c.decodeIfPresent(String.self, forKey: .resolvedAutomaticModel)
-        knownModels = (try? c.decode([String].self, forKey: .knownModels)) ?? []
         apiKeyValidatedAt = try? c.decodeIfPresent(Date.self, forKey: .apiKeyValidatedAt)
         usageLimits = (try? c.decode(UsageLimits.self, forKey: .usageLimits)) ?? usageLimits
         notchEnabled = (try? c.decode(Bool.self, forKey: .notchEnabled)) ?? notchEnabled

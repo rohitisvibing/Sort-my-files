@@ -46,7 +46,6 @@ final class AppState {
 
     var hasAPIKey = false
     var connection: ConnectionStatus = .unknown
-    var availableModels: [GeminiModel] = []
 
     var currentJob: PreparedJob?
     var currentPlan: ExecutionPlan?
@@ -66,7 +65,6 @@ final class AppState {
         // Screenshot mode shows a connected key without reading the Keychain.
         hasAPIKey = DemoMode.isEnabled || env.keychain.get(.geminiAPIKey) != nil
         if hasAPIKey && settings.apiKeyValidatedAt != nil { connection = .connected }
-        availableModels = settings.knownModels.map { GeminiModel(name: "models/\($0)") }
     }
 
     // MARK: - Profiles
@@ -104,13 +102,9 @@ final class AppState {
         guard !trimmed.isEmpty else { return }
         connection = .testing
         do {
-            let result = try await GeminiConnection.test(apiKey: trimmed)
+            try await GeminiConnection.test(apiKey: trimmed)
             try env.keychain.set(trimmed, for: .geminiAPIKey)
             hasAPIKey = true
-            availableModels = result.models
-            settings.knownModels = result.models.map(\.modelID)
-            settings.resolvedAutomaticModel = result.recommended?.modelID
-            if let selected = settings.selectedModel, !settings.knownModels.contains(selected) { settings.selectedModel = nil }
             settings.apiKeyValidatedAt = Date()
             connection = .connected
         } catch let e as SortError {
@@ -135,9 +129,7 @@ final class AppState {
     func makeProvider(for profile: ClassificationProfile) throws -> AIProvider? {
         // Screenshot mode never reads the real key; only cached classifications succeed there.
         guard let key = DemoMode.isEnabled ? "demo-mode" : env.keychain.get(.geminiAPIKey) else { throw SortError.missingAPIKey }
-        guard let model = settings.effectiveModel else { throw SortError.modelUnavailable("no model selected") }
-        let client = GeminiClient(apiKey: key)
-        return GeminiProvider(client: client, modelID: model, meter: env.usage, limits: settings.usageLimits)
+        return GeminiDecisionProvider(client: GeminiClient(apiKey: key), meter: env.usage, limits: settings.usageLimits)
     }
 
     // MARK: - Drop → plan

@@ -5,7 +5,7 @@ import Testing
 @Suite struct FileOperationTests {
     func plan(_ items: [DiscoveredItem], _ paths: [String], root: URL, transfer: TransferMode = .move,
               profile: ClassificationProfile? = nil) -> ExecutionPlan {
-        var p = profile ?? ClassificationProfile(name: "T", mode: .automatic, categories: [])
+        var p = profile ?? ClassificationProfile(name: "T", mode: .category, categories: [])
         p.destination.transfer = transfer
         var proposals: [String: ClassificationProposal] = [:]
         for (i, item) in items.enumerated() { proposals[item.id] = proposal(item, path: paths[i]) }

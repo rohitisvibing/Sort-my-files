@@ -81,7 +81,7 @@ struct ReviewView: View {
                 }
             }
             .width(min: 140, ideal: 200)
-            TableColumn("Why") { item in
+            TableColumn("Match") { item in
                 Text(note(for: item))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)

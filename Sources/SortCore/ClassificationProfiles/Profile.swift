@@ -1,29 +1,23 @@
 import Foundation
 
 public enum ClassificationMode: String, Codable, Sendable, CaseIterable, Identifiable {
-    case automatic, category, project, fileType, date, custom, combined
+    case category, fileType, date, combined
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .automatic: "Automatic"
         case .category: "By category"
-        case .project: "By project"
         case .fileType: "By file type"
         case .date: "By date"
-        case .custom: "Custom"
         case .combined: "Combined"
         }
     }
 
     public var explanation: String {
         switch self {
-        case .automatic: "Gemini chooses folders from what the files contain."
-        case .category: "Files go into your categories, like Work or Finance."
-        case .project: "Related files are grouped by project, whatever their type."
+        case .category: "Files go into your folders, like Work or Finance. Gemini picks the folder whose description fits best."
         case .fileType: "Documents, images, videos and so on. No AI needed."
         case .date: "Folders by year, month or financial year. No AI needed."
-        case .custom: "Describe your own system in plain words."
         case .combined: "Stack levels, like Category, then Year, then Month."
         }
     }
@@ -32,8 +26,15 @@ public enum ClassificationMode: String, Codable, Sendable, CaseIterable, Identif
     public var usesAI: Bool {
         switch self {
         case .fileType, .date: false
-        default: true
+        case .category, .combined: true
         }
+    }
+
+    /// Profiles saved by earlier versions may use modes that needed generated folder
+    /// names (automatic, project, custom). They become By category, keeping their instructions.
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = ClassificationMode(rawValue: raw) ?? .category
     }
 }
 
@@ -55,6 +56,10 @@ public enum HierarchyLevel: String, Codable, Sendable, CaseIterable, Identifiabl
         case .financialYear: "Financial year"
         }
     }
+
+    /// Levels offered in the Combined editor. Project, client and document type needed
+    /// generated names and are kept only so older profiles still load.
+    public static let selectable: [HierarchyLevel] = [.category, .subcategory, .fileType, .year, .yearMonth, .month, .financialYear]
 
     /// Levels Sort fills in itself without asking the model.
     public var isDeterministic: Bool {
@@ -253,11 +258,15 @@ public struct ClassificationProfile: Codable, Sendable, Hashable, Identifiable {
 
     public static let suggestedCategories: [CategoryNode] = [
         CategoryNode(name: "Work", description: "Jobs, clients, meetings, contracts",
-                     children: [CategoryNode(name: "Documents"), CategoryNode(name: "Projects")]),
+                     children: [CategoryNode(name: "Documents", description: "Contracts, offer letters, agreements, minutes, statements of work"),
+                                CategoryNode(name: "Projects", description: "Plans, specs, roadmaps and notes for work projects")]),
         CategoryNode(name: "Personal", description: "Identity, home and family",
-                     children: [CategoryNode(name: "Identity"), CategoryNode(name: "Home")]),
+                     children: [CategoryNode(name: "Identity", description: "Passports, ID cards, licences, birth certificates"),
+                                CategoryNode(name: "Home", description: "Lease, household, home network, moving and furniture")]),
         CategoryNode(name: "Finance", description: "Invoices, receipts, statements, taxes",
-                     children: [CategoryNode(name: "Invoices"), CategoryNode(name: "Receipts"), CategoryNode(name: "Taxes")]),
+                     children: [CategoryNode(name: "Invoices", description: "Bills and invoices asking for payment"),
+                                CategoryNode(name: "Receipts", description: "Proof of payment for purchases already made"),
+                                CategoryNode(name: "Taxes", description: "Tax forms, returns, deductions, withholding statements")]),
         CategoryNode(name: "Health", description: "Medical records, insurance, fitness"),
         CategoryNode(name: "Education", description: "Courses, certificates, study notes"),
         CategoryNode(name: "Travel", description: "Tickets, bookings, itineraries"),
@@ -277,6 +286,33 @@ public struct ClassificationProfile: Codable, Sendable, Hashable, Identifiable {
     }
 
     public var topLevelCategoryNames: [String] { categories.map(\.name) }
+
+    /// Brings a profile saved by an earlier version in line with what the decision
+    /// model can do: no generated levels and no generated file names.
+    public func normalized() -> ClassificationProfile {
+        var p = self
+        p.hierarchy = hierarchy.filter { HierarchyLevel.selectable.contains($0) }
+        if p.hierarchy.isEmpty { p.hierarchy = [.category, .subcategory] }
+        p.renameStyle = .original
+        // The decision model works from descriptions. Fill in Sort's own wording for
+        // default categories whose description was never written; never overwrite yours.
+        let defaults = Dictionary(uniqueKeysWithValues: Self.suggestedCategories.map { ($0.name.lowercased(), $0) })
+        p.categories = categories.map { node in
+            guard let d = defaults[node.name.lowercased()] else { return node }
+            var n = node
+            if n.description.isEmpty { n.description = d.description }
+            n.children = n.children.map { child in
+                var c = child
+                if c.description.isEmpty,
+                   let dc = d.children.first(where: { $0.name.caseInsensitiveCompare(child.name) == .orderedSame }) {
+                    c.description = dc.description
+                }
+                return c
+            }
+            return n
+        }
+        return p
+    }
 
     /// Changes whenever anything that influences classification changes; part of the cache key.
     public var fingerprint: String {

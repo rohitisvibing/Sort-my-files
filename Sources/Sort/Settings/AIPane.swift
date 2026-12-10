@@ -62,17 +62,9 @@ struct AIPane: View {
             }
 
             Section {
-                Picker("Model", selection: $app.settings.selectedModel) {
-                    Text(app.settings.resolvedAutomaticModel.map { "Automatic (\($0))" } ?? "Automatic").tag(String?.none)
-                    if !app.availableModels.isEmpty { Divider() }
-                    ForEach(ModelRegistry.suitableModels(app.availableModels)) { model in
-                        Text("\(model.displayName ?? model.modelID)  ·  \(ModelRegistry.tier(model.modelID).title)")
-                            .tag(Optional(model.modelID))
-                    }
-                }
-                .disabled(!app.hasAPIKey)
+                LabeledContent("Model", value: "Gemini Decision 1")
             } footer: {
-                Text("Automatic picks the lowest-cost current model, which handles most files well. Choose a stronger model for harder sorting.")
+                Text("Sort uses Google's Decisions API. For each file it picks the folder whose description fits best, with a confidence score. It never writes text, so only the file content you allow is billed.")
             }
 
             Section("Usage on this Mac") {
@@ -94,7 +86,7 @@ struct AIPane: View {
             } header: {
                 Text("Limits")
             } footer: {
-                Text("Sort stops calling Gemini when a limit is reached. Use 0 for no limit.")
+                Text("Sort stops calling Gemini when a limit is reached. Each file is one request. Use 0 for no limit.")
             }
 
             Section {

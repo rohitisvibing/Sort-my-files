@@ -109,7 +109,7 @@ struct OnboardingView: View {
     private var classificationStep: some View {
         let profile = app.binding(for: app.activeProfileID)
         let p = profile.wrappedValue
-        let modes: [ClassificationMode] = app.hasAPIKey ? [.category, .automatic, .project, .fileType, .date]
+        let modes: [ClassificationMode] = app.hasAPIKey ? [.category, .fileType, .date]
                                                         : [.fileType, .date]
         return VStack(alignment: .leading, spacing: 12) {
             Picker("", selection: profile.mode) {

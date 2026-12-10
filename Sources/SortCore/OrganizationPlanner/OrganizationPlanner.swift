@@ -77,8 +77,6 @@ public struct OrganizationPlanner: Sendable {
         let fakeItem = DiscoveredItem(id: item.id, url: item.source, kind: item.kind, unitKind: item.unitKind,
                                       typeIdentifier: item.proposal.description, size: item.size, created: nil,
                                       modified: nil, contentHash: item.contentHash, dropRoot: item.root)
-        var profile = profile
-        if name != nil { profile.renameStyle = .descriptive }
         var revised = plannedItem(item: fakeItem, card: nil, proposal: proposal, profile: profile,
                                   destination: DestinationResolution(root: item.root), existingFolders: [],
                                   claimed: &claimed, userEdited: true)
@@ -113,7 +111,8 @@ public struct OrganizationPlanner: Sendable {
                    let sub = node.children.first(where: { $0.name.caseInsensitiveCompare(components[1]) == .orderedSame }) {
                     components[1] = sub.name
                 }
-            } else if components[0].caseInsensitiveCompare(profile.fallbackCategory) != .orderedSame {
+            } else if components[0].caseInsensitiveCompare(profile.fallbackCategory) != .orderedSame,
+                      !existingFolders.contains(where: { $0.caseInsensitiveCompare(components[0]) == .orderedSame }) {
                 if profile.restrictToCategories {
                     issues.append(.unknownCategory(components[0]))
                     components = [profile.fallbackCategory]
@@ -132,8 +131,9 @@ public struct OrganizationPlanner: Sendable {
         let root = destination.categoryRoots[components[0].lowercased()] ?? destination.root ?? item.dropRoot
 
         // 4. Name. Logical units (repos, bundles) and their contents are never renamed.
+        // Sort never invents names; a name the person typed in review is kept.
         var name = item.name
-        if profile.renameStyle != .original && item.kind == .file {
+        if item.kind == .file, proposal.suggestedName != nil, userEdited || profile.renameStyle != .original {
             name = PathGuard.fileName(suggested: proposal.suggestedName, original: item.name)
         }
         if item.kind == .logicalUnit { issues.append(.protectedUnit) }

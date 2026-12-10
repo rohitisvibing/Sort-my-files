@@ -1,30 +1,5 @@
 import Foundation
 
-/// Model metadata as returned by `GET /v1beta/models`.
-public struct GeminiModel: Codable, Sendable, Hashable, Identifiable {
-    public var name: String
-    public var baseModelId: String?
-    public var version: String?
-    public var displayName: String?
-    public var description: String?
-    public var inputTokenLimit: Int?
-    public var outputTokenLimit: Int?
-    public var supportedGenerationMethods: [String]?
-    public var thinking: Bool?
-
-    public var id: String { modelID }
-    /// "models/gemini-x" → "gemini-x"
-    public var modelID: String { name.hasPrefix("models/") ? String(name.dropFirst(7)) : name }
-
-    public init(name: String, displayName: String? = nil, inputTokenLimit: Int? = nil,
-                supportedGenerationMethods: [String]? = ["generateContent"]) {
-        self.name = name
-        self.displayName = displayName
-        self.inputTokenLimit = inputTokenLimit
-        self.supportedGenerationMethods = supportedGenerationMethods
-    }
-}
-
 public struct GeminiFile: Codable, Sendable {
     public var name: String
     public var uri: String?
@@ -56,55 +31,19 @@ public struct GeminiClient: Sendable {
         self.baseDelay = baseDelay
     }
 
-    // MARK: Models
+    // MARK: Decisions
 
-    public func listModels() async throws -> [GeminiModel] {
-        struct Page: Decodable { var models: [GeminiModel]?; var nextPageToken: String? }
-        var all: [GeminiModel] = []
-        var token: String?
-        repeat {
-            var comps = URLComponents(url: base.appendingPathComponent("v1beta/models"), resolvingAgainstBaseURL: false)!
-            comps.queryItems = [URLQueryItem(name: "pageSize", value: "1000")]
-            if let token { comps.queryItems?.append(URLQueryItem(name: "pageToken", value: token)) }
-            let data = try await send(request(comps.url!, method: "GET"))
-            let page = try JSONDecoder().decode(Page.self, from: data)
-            all += page.models ?? []
-            token = page.nextPageToken?.isEmpty == false ? page.nextPageToken : nil
-        } while token != nil && all.count < 5000
-        return all
-    }
-
-    // MARK: Generate
-
-    public func generateContent(model: String, body: JSONValue) async throws -> (JSONValue, GeminiUsage) {
-        let url = base.appendingPathComponent("v1beta/models/\(model):generateContent")
-        var req = request(url, method: "POST")
+    /// `POST v1beta/decisions`: typed questions over multimodal input, answered with
+    /// probabilities. Generates no text, so only input tokens are billed.
+    public func decide(body: JSONValue) async throws -> (JSONValue, GeminiUsage) {
+        var req = request(base.appendingPathComponent("v1beta/decisions"), method: "POST")
         req.httpBody = try JSONEncoder().encode(body)
         req.timeoutInterval = 180
         let data = try await send(req)
         let json = try JSONDecoder().decode(JSONValue.self, from: data)
-        let usage = GeminiUsage(
-            promptTokens: Int(json["usageMetadata"]?["promptTokenCount"]?.numberValue ?? 0),
-            outputTokens: Int((json["usageMetadata"]?["candidatesTokenCount"]?.numberValue ?? 0)
-                + (json["usageMetadata"]?["thoughtsTokenCount"]?.numberValue ?? 0)))
+        let usage = GeminiUsage(promptTokens: Int(json["usage"]?["total_input_tokens"]?.numberValue ?? 0),
+                                outputTokens: Int(json["usage"]?["total_output_tokens"]?.numberValue ?? 0))
         return (json, usage)
-    }
-
-    /// Joined text of the first candidate, ignoring thought parts. Throws when blocked.
-    public static func responseText(_ json: JSONValue) throws -> String {
-        if let reason = json["promptFeedback"]?["blockReason"]?.stringValue {
-            throw SortError.contentBlocked("prompt blocked: \(reason)")
-        }
-        guard let candidate = json["candidates"]?.arrayValue?.first else {
-            throw SortError.invalidModelResponse("no candidates")
-        }
-        let parts = candidate["content"]?["parts"]?.arrayValue ?? []
-        let text = parts.filter { $0["thought"] != .bool(true) }.compactMap { $0["text"]?.stringValue }.joined()
-        if text.isEmpty, let finish = candidate["finishReason"]?.stringValue, finish != "STOP" {
-            if finish == "MAX_TOKENS" { throw SortError.invalidModelResponse("response truncated") }
-            throw SortError.contentBlocked("finish reason \(finish)")
-        }
-        return text
     }
 
     // MARK: Files API

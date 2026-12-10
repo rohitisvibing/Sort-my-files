@@ -23,23 +23,23 @@ public struct ClassificationContext: Sendable {
     }
 }
 
-/// Decides what needs AI and what doesn't, batches requests, caches results and
-/// composes final destination paths. Never touches the filesystem beyond the cache.
+/// Decides what needs AI and what doesn't, asks the decision model about each file,
+/// caches answers and composes final destination paths. Never touches the filesystem
+/// beyond the cache.
 public final class ClassificationEngine: Sendable {
     let provider: AIProvider?
     let cache: ClassificationCache?
-    public let maxFilesPerBatch: Int
-    public let maxCharsPerBatch: Int
+    /// Decisions are one request per file; this many run at once.
+    public let concurrency: Int
 
-    public init(provider: AIProvider?, cache: ClassificationCache?, maxFilesPerBatch: Int = 12, maxCharsPerBatch: Int = 40_000) {
+    public init(provider: AIProvider?, cache: ClassificationCache?, concurrency: Int = 8) {
         self.provider = provider
         self.cache = cache
-        self.maxFilesPerBatch = maxFilesPerBatch
-        self.maxCharsPerBatch = maxCharsPerBatch
+        self.concurrency = max(1, concurrency)
     }
 
-    /// Returns one proposal per input file, keyed by item ID. Files that fail to
-    /// classify get a fallback proposal that requires review, never dropped.
+    /// Returns one proposal per input file, keyed by item ID. Files that can't be
+    /// classified get a fallback proposal that requires review, never dropped.
     public func classify(_ files: [ClassifiableFile], context: ClassificationContext,
                          progress: (@Sendable (Int) -> Void)? = nil) async throws -> [String: ClassificationProposal] {
         let profile = context.profile
@@ -52,97 +52,90 @@ public final class ClassificationEngine: Sendable {
         }
         guard let provider else { throw SortError.missingAPIKey }
 
-        let aiLevels = Self.aiLevels(for: profile)
+        let options = DecisionOptions.build(profile: profile, existingFolders: context.existingFolders)
+        let instructions = DecisionOptions.instructions(profile: profile, learnedRules: context.learnedRules)
+        let optionsKey = DecisionOptions.fingerprint(options) + Hashing.sha256(instructions)
+
         var pending: [ClassifiableFile] = []
         for f in files {
-            if let cached = cache?.get(key: cacheKey(f, profile: profile, model: provider.modelID)) {
+            if let cached = cache?.get(key: cacheKey(f, profile: profile, model: provider.modelID, options: optionsKey)) {
                 var p = cached
                 p.fileID = f.item.id
                 p.originalName = f.item.name
-                results[f.item.id] = compose(p, card: f.card, profile: profile, aiLevels: aiLevels)
+                results[f.item.id] = compose(p, card: f.card, profile: profile)
             } else {
                 pending.append(f)
             }
         }
         progress?(results.count)
 
-        let system = PromptBuilder.systemInstruction(profile: profile, aiLevels: aiLevels)
-        let schema = PromptBuilder.responseSchema(allowRename: profile.renameStyle != .original)
-        let ctx = PromptBuilder.context(existingFolders: context.existingFolders, learnedRules: context.learnedRules, batchNote: nil)
-
-        for batch in batches(pending) {
-            try Task.checkCancellation()
-            let got = try await classifyBatch(batch, provider: provider, system: system, context: ctx, schema: schema)
-            for f in batch {
-                if var p = got[f.item.id] {
-                    cache?.put(key: cacheKey(f, profile: profile, model: provider.modelID), proposal: p)
-                    p.originalName = f.item.name
-                    results[f.item.id] = compose(p, card: f.card, profile: profile, aiLevels: aiLevels)
-                } else {
-                    results[f.item.id] = fallback(for: f, profile: profile, reason: "Gemini didn't return a result for this file")
+        let decided = try await withThrowingTaskGroup(of: (ClassifiableFile, FileDecision?).self) { group in
+            var out: [(ClassifiableFile, FileDecision?)] = []
+            var next = 0
+            func add() {
+                guard next < pending.count else { return }
+                let f = pending[next]
+                next += 1
+                group.addTask {
+                    do {
+                        return (f, try await provider.decide(FileDecisionRequest(instructions: instructions, options: options, card: f.card)))
+                    } catch let e as SortError where e.stopsBatch {
+                        throw e
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        Log.gemini.notice("One file couldn't be classified; it goes to review")
+                        return (f, nil)
+                    }
                 }
             }
-            progress?(results.count)
+            for _ in 0..<min(concurrency, pending.count) { add() }
+            while let r = try await group.next() {
+                try Task.checkCancellation()
+                out.append(r)
+                progress?(results.count + out.count)
+                add()
+            }
+            return out
+        }
+
+        let byID = Dictionary(uniqueKeysWithValues: options.map { ($0.id, $0) })
+        for (f, decision) in decided {
+            guard let decision, let id = decision.optionID else {
+                results[f.item.id] = fallback(for: f, profile: profile, reason: "Sort couldn't get an answer for this file")
+                continue
+            }
+            guard id != DecisionOptions.noneID, let option = byID[id] else {
+                var p = fallback(for: f, profile: profile, reason: "None of your folders clearly fits")
+                p.confidence = decision.confidence
+                results[f.item.id] = p
+                continue
+            }
+            let p = proposal(for: f, option: option, decision: decision, options: options)
+            cache?.put(key: cacheKey(f, profile: profile, model: provider.modelID, options: optionsKey), proposal: p)
+            results[f.item.id] = compose(p, card: f.card, profile: profile)
         }
         return results
     }
 
-    /// One batch, with a single retry for files the model skipped.
-    private func classifyBatch(_ batch: [ClassifiableFile], provider: AIProvider, system: String, context: String,
-                               schema: JSONValue) async throws -> [String: ClassificationProposal] {
-        let ids = Set(batch.map(\.item.id))
-        var out: [String: ClassificationProposal] = [:]
-        let response = try await provider.classify(AIClassificationRequest(
-            systemInstruction: system, context: context, cards: batch.map(\.card), responseSchema: schema))
-        for p in response.proposals where ids.contains(p.fileID) && out[p.fileID] == nil {
-            out[p.fileID] = p
-        }
-        let missing = batch.filter { out[$0.item.id] == nil }
-        if !missing.isEmpty && missing.count < batch.count {
-            let retry = try await provider.classify(AIClassificationRequest(
-                systemInstruction: system, context: context, cards: missing.map(\.card), responseSchema: schema))
-            let missingIDs = Set(missing.map(\.item.id))
-            for p in retry.proposals where missingIDs.contains(p.fileID) && out[p.fileID] == nil {
-                out[p.fileID] = p
-            }
-        }
-        return out
+    func proposal(for f: ClassifiableFile, option: DecisionOption, decision: FileDecision,
+                  options: [DecisionOption]) -> ClassificationProposal {
+        let parts = option.path.split(separator: "/").map(String.init)
+        return ClassificationProposal(
+            fileID: f.item.id, originalName: f.item.name, description: f.card.typeDescription,
+            category: parts.first ?? option.path, subcategory: parts.count > 1 ? parts[1] : nil,
+            destinationPath: option.path, confidence: decision.confidence,
+            reasoningSummary: DecisionOptions.explanation(chosen: option, decision: decision, options: options),
+            requiresReview: false)
     }
 
-    func batches(_ files: [ClassifiableFile]) -> [[ClassifiableFile]] {
-        var result: [[ClassifiableFile]] = []
-        var current: [ClassifiableFile] = []
-        var chars = 0
-        var images = 0
-        for f in files {
-            let size = (f.card.textExcerpt?.count ?? 0) + 400
-            let imgs = f.card.attachments.count
-            if !current.isEmpty && (current.count >= maxFilesPerBatch || chars + size > maxCharsPerBatch || images + imgs > 16) {
-                result.append(current)
-                current = []; chars = 0; images = 0
-            }
-            current.append(f); chars += size; images += imgs
-        }
-        if !current.isEmpty { result.append(current) }
-        return result
+    func cacheKey(_ f: ClassifiableFile, profile: ClassificationProfile, model: String, options: String) -> String {
+        Hashing.sha256([f.item.contentHash, f.item.name, profile.fingerprint, model, options, PromptBuilder.schemaVersion]
+            .joined(separator: "|"))
     }
 
-    func cacheKey(_ f: ClassifiableFile, profile: ClassificationProfile, model: String) -> String {
-        Hashing.sha256([f.item.contentHash, f.item.name, profile.fingerprint, model, PromptBuilder.schemaVersion].joined(separator: "|"))
-    }
-
-    static func aiLevels(for profile: ClassificationProfile) -> [HierarchyLevel] {
-        switch profile.mode {
-        case .combined: profile.hierarchy.filter { !$0.isDeterministic }
-        case .category: [.category, .subcategory]
-        case .project: [.project]
-        default: []
-        }
-    }
-
-    /// Inserts deterministic levels (dates, file types) into the model's path for combined hierarchies.
-    func compose(_ p: ClassificationProposal, card: FileCard, profile: ClassificationProfile,
-                 aiLevels: [HierarchyLevel]) -> ClassificationProposal {
+    /// Inserts deterministic levels (dates, file types) around the chosen folder for combined hierarchies.
+    func compose(_ p: ClassificationProposal, card: FileCard, profile: ClassificationProfile) -> ClassificationProposal {
         guard profile.mode == .combined, profile.hierarchy.contains(where: \.isDeterministic) else { return p }
         var aiParts = (try? PathGuard.relativeComponents(p.destinationPath)) ?? [p.category]
         var parts: [String] = []
@@ -163,6 +156,16 @@ public final class ClassificationEngine: Sendable {
         ClassificationProposal(fileID: f.item.id, originalName: f.item.name, description: f.card.typeDescription,
                                category: profile.fallbackCategory, destinationPath: profile.fallbackCategory,
                                confidence: 0, reasoningSummary: reason, requiresReview: true)
+    }
+}
+
+extension SortError {
+    /// Errors that would fail every remaining file too, so the job stops instead.
+    var stopsBatch: Bool {
+        switch self {
+        case .invalidAPIKey, .quotaExhausted, .usageLimitReached, .missingAPIKey, .network, .rateLimited, .modelUnavailable: true
+        default: false
+        }
     }
 }
 

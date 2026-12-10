@@ -19,6 +19,12 @@ let package = Package(
             dependencies: ["SortCore"],
             path: "Sources/Sort"
         ),
+        // Developer tool: compares classification approaches on a labelled file set.
+        .executableTarget(
+            name: "sort-eval",
+            dependencies: ["SortCore"],
+            path: "Tools/SortEval"
+        ),
         .testTarget(
             name: "SortCoreTests",
             dependencies: ["SortCore"],

@@ -1,24 +1,39 @@
-# Research notes (verified 2026-12-08)
+# Research notes (verified 2026-12-10)
 
 Facts the implementation depends on. Re-verify before each release; Google moves fast.
 Sources: aistudio.google.com/docs/* and /api-reference/* (ai.google.dev now redirects there).
 
-## Gemini REST
+## Gemini Decisions API (what Sort classifies with)
+
+Sources: aistudio.google.com/docs/decisions-api, /docs/models/gemini-decision-1, /docs/rate-limits.
+
+- `POST https://generativelanguage.googleapis.com/v1beta/decisions`, header `x-goog-api-key`.
+- Body: `model: "gemini-decision-1"`, `input`, `questions`.
+  - `input`: a string, or blocks `{type: text|image|document|audio|video, data (base64) | uri, mime_type, resolution?}`.
+    `resolution`: low | medium (PDF default) | high | ultra_high. Up to 100 MB base64 per request (50 MB for PDFs),
+    15 MB per external URL; Files API URIs accepted. Input token limit 262,144.
+  - `questions`: map of name → `{type: noul | choice | score, instructions, criteria?}`.
+    `choice` criteria = option ID → description, 2–255 options; keys are sorted alphabetically and ties go to the first.
+    Up to 1,000 questions per request over shared input, billed once.
+- Answers: `answers.<name>` with `choice`, `probabilities` (sum to 1) and `confidence`; `noul` for yes/no.
+  A choice always spreads probability across the options, even when none fits → Sort adds a catch-all `none` option.
+- `usage.total_input_tokens`, `total_output_tokens` (always 0).
+- Price: $0.10 per 1M input tokens (paid tier), free of charge on the free tier. No output tokens.
+  Free-tier data is used to improve Google's products; paid-tier data isn't.
+- Rate limits (per project): free 200 RPM / 50,000 TPM / 10,000 RPD; tier 1 4,500 RPM.
+- Not supported: Batch API, context caching. No generated text, so no new folder names, renames or explanations.
+
+Sort's measurements (Tools/SortEval, 48 labelled files, 2026-12-10):
+- Comparison harness: Decisions API 48/48 in both complete runs (13–49 s, ~$0.003); Gemini 3.5 Flash-Lite with
+  `generateContent` 45–46/48 (34–73 s, ~$0.026), its misses mostly invented subfolders.
+- Shipped pipeline (catch-all option, profile descriptions): 47/48 in each of 3 runs, 5–7 s per batch at 8 concurrent
+  requests, 37,096 input tokens (~$0.0037). The one miss, an abstract wallpaper, was answered "none" → review.
+  41/41 answers with confidence ≥ 0.9 were correct.
+
+## Gemini REST (Files API and errors)
 
 - Base: `https://generativelanguage.googleapis.com/v1beta`. Auth header `x-goog-api-key`.
-- `GET /models` → `models[]` with `name`, `baseModelId`, `version`, `displayName`, `description`,
-  `inputTokenLimit`, `outputTokenLimit`, `supportedGenerationMethods`, `thinking`. Follow `nextPageToken`.
-  A 200 only proves the key exists — Sort's "Test connection" also issues a 1-token `generateContent`.
-- `POST /models/{id}:generateContent`
-  - `contents[].parts[]`: `text`, `inlineData{mimeType,data}`, `fileData{mimeType,fileUri}`.
-  - `systemInstruction` (Content, text parts only).
-  - `generationConfig.responseMimeType = "application/json"` + `responseJsonSchema`.
-  - Do **not** send `temperature/topP/topK` (ignored by Gemini 3.6+/4; future 400).
-  - Response: `candidates[].content.parts[].text`, `finishReason`, `promptFeedback.blockReason`,
-    `usageMetadata{promptTokenCount,candidatesTokenCount,thoughtsTokenCount,totalTokenCount}`, `modelVersion`.
-- Schema keywords not enforced server-side (minLength, maxLength, uniqueItems, …) → validate in app.
-- The docs now lead with the newer Interactions API (`POST /interactions`). generateContent remains documented;
-  the provider is isolated behind `AIProvider` so switching is local to `GeminiProvider/`.
+- Sort no longer uses `generateContent` or `models.list`; see git history before 2026-12-10 for those notes.
 
 ## Files API
 
@@ -41,12 +56,6 @@ Sources: aistudio.google.com/docs/* and /api-reference/* (ai.google.dev now redi
 - Two documented error shapes: legacy `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":…}}`
   and newer `{"error":{"code":"rate_limit_exceeded","message":…}}`. Parser accepts both.
 - Retry with exponential backoff + jitter on 408/429/5xx; never on 400/401/402/403.
-
-## Models (Dec 2026)
-
-- Cost-efficient tier: `gemini-3.5-flash-lite` (stable). Balanced: `gemini-3.8-flash`. Strong: `gemini-4-*`.
-- Sort does not hard-code these: it ranks the live `models.list` by tier pattern (flash-lite < flash < pro/carbon)
-  and version. `Sources/SortCore/Resources/model-capabilities.json` carries dated prices for estimates only.
 
 ## macOS
 

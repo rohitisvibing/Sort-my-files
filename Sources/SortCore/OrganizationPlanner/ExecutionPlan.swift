@@ -17,8 +17,8 @@ public enum PlanIssue: Sendable, Hashable, Codable {
 
     public var message: String {
         switch self {
-        case .lowConfidence: "Gemini isn't sure about this one"
-        case .modelFlagged: "Gemini suggested checking this file"
+        case .lowConfidence: "Not sure which folder fits best"
+        case .modelFlagged: "No folder in your list clearly fits"
         case .sensitive: "Looks like a sensitive document"
         case .contentsUnavailable: "Contents couldn't be read; classified by name only"
         case .nameConflict(let n): "A file with this name exists; will be saved as \(n)"
