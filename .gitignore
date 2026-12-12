@@ -15,3 +15,6 @@ DerivedData/
 **/client_secret*.json
 **/oauth-client*.json
 Config/Local*.plist
+
+# Local API keys for developer tools (never committed)
+.secrets/

@@ -30,6 +30,13 @@ Sort's measurements (Tools/SortEval, 48 labelled files, 2026-12-10):
   requests, 37,096 input tokens (~$0.0037). The one miss, an abstract wallpaper, was answered "none" → review.
   41/41 answers with confidence ≥ 0.9 were correct.
 
+Jev comparison (`sort-eval --jev`, 12 Dec 2026, 3 runs, same engine, folders, instructions and "none" option):
+- Decisions, text + files (as shipped): 47/48 each run, 2.9–3.6 s, 37,130 tokens, $0.0037. Miss → review.
+- Decisions, text cards only: 47/48 each run, 2.3–2.7 s, median request 0.32–0.42 s, 33,111 tokens, $0.0033.
+- Jev 1.14 (`api.typesafe.ai/v1/systemone`, Bearer key, $0.042/M input), text cards only: 45–47/48, 1.7 s,
+  median request 0.27 s, 48,028 tokens for the same text, $0.0020. Every miss was a photo or audio file
+  with no text, answered "none" → review. No model filed anything in a wrong folder; all ≥ 0.9 answers correct.
+
 ## Gemini REST (Files API and errors)
 
 - Base: `https://generativelanguage.googleapis.com/v1beta`. Auth header `x-goog-api-key`.

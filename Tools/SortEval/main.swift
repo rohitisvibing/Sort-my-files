@@ -1,13 +1,18 @@
 // sort-eval: measures Sort's classification pipeline (Gemini Decisions API,
 // gemini-decision-1) on a labelled set of files: accuracy, time, tokens and cost.
+// With --jev it also runs TypeSafe's Jev on the same text cards, folders and
+// instructions, next to Gemini Decisions given the same text only.
 //
-//   swift run -c release sort-eval [--runs 2] [--out results.json]
+//   swift run -c release sort-eval [--runs 2] [--jev] [--out results.json]
 //
-// The API key is read from Sort's Keychain item inside this process and is never
-// printed. Files are generated in a temporary folder and deleted afterwards.
+// API keys are read from the Keychain inside this process and are never printed:
+// Gemini from Sort's own item; Jev from .secrets/jev-api-key (git-ignored) or the
+// Keychain service "sort-eval-jev".
+// Files are generated in a temporary folder and deleted afterwards.
 import AppKit
 import CoreText
 import Foundation
+import Security
 import SortCore
 
 // MARK: - Labelled dataset
@@ -213,6 +218,120 @@ func runSort(cards: [ClassifiableFile], key: String) async -> RunResult {
     return result
 }
 
+// MARK: - Providers under test
+
+/// Records the wall-clock time of every decision request.
+actor RequestClock {
+    var seconds: [Double] = []
+    var inputTokens = 0
+    var requests = 0
+    func add(_ s: Double, tokens: Int) { seconds.append(s); inputTokens += tokens; requests += 1 }
+}
+
+struct TimedProvider: AIProvider {
+    let inner: AIProvider
+    let clock: RequestClock
+    /// Drops images, PDFs and audio so the model sees only Sort's text card.
+    let textOnly: Bool
+    var modelID: String { inner.modelID }
+    func decide(_ request: FileDecisionRequest) async throws -> FileDecision {
+        var r = request
+        if textOnly { r.card.attachments = [] }
+        let start = Date()
+        let d = try await inner.decide(r)
+        await clock.add(Date().timeIntervalSince(start), tokens: d.inputTokens)
+        return d
+    }
+}
+
+/// TypeSafe Jev (POST https://api.typesafe.ai/v1/systemone). Text only: the state is
+/// the same rendered card Gemini gets as its text block.
+struct JevProvider: AIProvider {
+    static let model = "jev-1.14.0"
+    static let pricePerMillionInput = 0.042
+    let modelID = JevProvider.model
+    let key: String
+
+    func decide(_ request: FileDecisionRequest) async throws -> FileDecision {
+        var criteria: [String: JSONValue] = [:]
+        for option in request.options { criteria[option.id] = .string(option.description) }
+        criteria[DecisionOptions.noneID] = .string(DecisionOptions.noneDescription)
+        let body: JSONValue = [
+            "model": .string(modelID),
+            "state": .string(PromptBuilder.render(request.card)),
+            "questions": ["folder": [
+                "type": "choice",
+                "instructions": .string(request.instructions),
+                "criteria": .object(criteria),
+            ]],
+        ]
+        var req = URLRequest(url: URL(string: "https://api.typesafe.ai/v1/systemone")!)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(body)
+        req.timeoutInterval = 60
+        var attempt = 0
+        while true {
+            attempt += 1
+            let (data, response) = try await URLSession.shared.data(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 200 {
+                let json = try JSONDecoder().decode(JSONValue.self, from: data)
+                let tokens = Int(json["usage"]?["input_tokens"]?.numberValue ?? 0)
+                return try GeminiDecisionProvider.parse(json, validIDs: Set(criteria.keys), inputTokens: tokens)
+            }
+            if (status == 429 || status == 529 || status >= 500) && attempt < 5 {
+                try await Task.sleep(nanoseconds: UInt64(pow(2.0, Double(attempt)) * 0.5e9))
+                continue
+            }
+            if status == 401 { throw SortError.invalidAPIKey }
+            let detail = String(data: data.prefix(300), encoding: .utf8) ?? ""
+            throw SortError.invalidModelResponse("Jev HTTP \(status): \(detail)")
+        }
+    }
+}
+
+func readJevKey() -> String? {
+    // 1. The git-ignored file .secrets/jev-api-key (first line), if filled in.
+    let file = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".secrets/jev-api-key")
+    if let text = try? String(contentsOf: file, encoding: .utf8),
+       let line = text.split(whereSeparator: \.isNewline).first.map({ $0.trimmingCharacters(in: .whitespaces) }),
+       !line.isEmpty { return line }
+    // 2. The Keychain.
+    let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "sort-eval-jev",
+                            kSecAttrAccount as String: "typesafe", kSecReturnData as String: true]
+    var out: AnyObject?
+    guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+    return String(data: d, encoding: .utf8)
+}
+
+/// Runs one provider through Sort's real ClassificationEngine (same options,
+/// instructions, "none" option and concurrency as the app).
+@MainActor func runEngine(_ name: String, provider: AIProvider, textOnly: Bool, price: Double) async -> RunResult {
+    var result = RunResult(name: name)
+    let clock = RequestClock()
+    let engine = ClassificationEngine(provider: TimedProvider(inner: provider, clock: clock, textOnly: textOnly), cache: nil)
+    let start = Date()
+    do {
+        let proposals = try await engine.classify(cards, context: ClassificationContext(profile: profile))
+        result.seconds = Date().timeIntervalSince(start)
+        for c in cards {
+            let p = proposals[c.item.id]
+            let truth = dataset.first { $0.name == c.item.name }!.label
+            result.predictions.append(Prediction(file: c.item.name, truth: truth,
+                                                 predicted: normalize(p?.destinationPath ?? ""), confidence: p?.confidence))
+        }
+    } catch {
+        result.errors.append("\(error)")
+    }
+    result.perRequestSeconds = await clock.seconds
+    result.requests = await clock.requests
+    result.inputTokens = await clock.inputTokens
+    result.cost = Double(result.inputTokens) * price / 1_000_000
+    return result
+}
+
 // MARK: - Report
 
 func report(_ r: RunResult) -> [String: Any] {
@@ -246,6 +365,12 @@ func report(_ r: RunResult) -> [String: Any] {
 let args = CommandLine.arguments
 let runs = args.firstIndex(of: "--runs").flatMap { Int(args[$0 + 1]) } ?? 1
 let outPath = args.firstIndex(of: "--out").map { args[$0 + 1] }
+let withJev = args.contains("--jev")
+let jevKey = withJev ? readJevKey() : nil
+if withJev && jevKey == nil {
+    print("No Jev key. Put it in .secrets/jev-api-key or the Keychain (service sort-eval-jev).")
+    exit(1)
+}
 
 guard let key = Keychain().get(.geminiAPIKey) else {
     print("No Gemini key in Sort's Keychain item. Add one in Sort's settings first.")
@@ -277,6 +402,13 @@ var all: [[String: Any]] = []
 for run in 1...runs {
     print("\n#### Run \(run)")
     all.append(report(await runSort(cards: cards, key: key)))
+    if let jevKey {
+        let gemini = GeminiDecisionProvider(client: GeminiClient(apiKey: key), meter: nil,
+                                            limits: UsageLimits(dailyRequests: 0, dailyTokens: 0))
+        all.append(report(await runEngine("Gemini Decisions, text cards only", provider: gemini, textOnly: true, price: 0.10)))
+        all.append(report(await runEngine("Jev \(JevProvider.model), text cards only", provider: JevProvider(key: jevKey),
+                                          textOnly: true, price: JevProvider.pricePerMillionInput)))
+    }
 }
 if let outPath {
     let json: [String: Any] = ["local_seconds": localSeconds, "files": cards.count, "model": GeminiDecisionProvider.model, "results": all,
